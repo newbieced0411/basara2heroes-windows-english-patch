@@ -42,12 +42,18 @@ function Write-Pix($tpl,[int]$page,[int]$x,[int]$y,[int]$v){
 function Add-Alphabet($pack,$donor,[string]$letters){
  $f=$pack.Parts[2];$asc=$pack.Parts[3];$df=$donor.Parts[2];$da=$donor.Parts[3]
  $n=W $f 4;$h=W $f 6;$w=W $f 8
- if($h -ne 20 -or $w -ne 18 -or (W $df 6) -ne $h -or (W $df 8) -ne $w -or $f.Length -ne 16+8*$n){throw 'Font layout differs from expected grid.'}
+  if($pack.Entry -eq 9413){
+   if($h -ne 22 -or $w -ne 20 -or (W $df 6) -ne 20 -or (W $df 8) -ne 18 -or $f.Length -ne 16+8*$n){throw 'Unexpected Options glyph layout.'}
+   $cells=132;$cols=12
+ }else{
+   if($h -ne 20 -or $w -ne 18 -or (W $df 6) -ne $h -or (W $df 8) -ne $w -or $f.Length -ne 16+8*$n){throw 'Font layout differs from expected grid.'}
+   $cells=168;$cols=14
+ }
  $needed=@($letters.ToCharArray()|Sort-Object -Unique|Where-Object {(W $asc (8+2*[int]$_)) -eq 65535})
  if($needed.Count -eq 0){return}
  $font=[byte[]]::new($f.Length+8*$needed.Count);[Array]::Copy($f,$font,$f.Length)
  foreach($char in $needed){
-  $pg=[int][Math]::Floor($n/168);$cell=$n%168;$x0=18*($cell%14);$y0=20*[int][Math]::Floor($cell/14);$atlas=6+[int][Math]::Floor($pg/2)
+  $pg=[int][Math]::Floor($n/$cells);$cell=$n%$cells;$x0=$w*($cell%$cols);$y0=$h*[int][Math]::Floor($cell/$cols);$atlas=6+[int][Math]::Floor($pg/2)
   if($atlas -ge $pack.Parts.Count -or (BE $pack.Parts[$atlas] 0) -ne 0x0020af30){throw 'No room for a safe English glyph.'}
   $dpi=$pack.Parts[$atlas]
   for($y=0;$y -lt $h;$y++){for($x=0;$x -lt $w;$x++){if((Read-Pix $dpi $pg ($x0+$x) ($y0+$y)) -ne 0){throw 'Proposed new glyph would overwrite existing art.'}}}
@@ -55,7 +61,9 @@ function Add-Alphabet($pack,$donor,[string]$letters){
   if($orig -lt (W $df 4)){
    $g=16+$orig*8;$sp=$df[$g];$sx=W $df ($g+2);$sy=W $df ($g+4);$adv=W $df ($g+6)
    $image=$donor.Parts[6+[int][Math]::Floor($sp/2)]
-   for($y=0;$y -lt $h;$y++){for($x=0;$x -lt $w;$x++){Write-Pix $dpi $pg ($x0+$x) ($y0+$y) (Read-Pix $image $sp ($sx+$x) ($sy+$y))}}
+      $donorH=W $df 6;$donorW=W $df 8;$padX=[int](($w-$donorW)/2);$padY=[int](($h-$donorH)/2)
+   if($pack.Entry -eq 9413){$adv=12}
+   for($y=0;$y -lt $donorH;$y++){for($x=0;$x -lt $donorW;$x++){Write-Pix $dpi $pg ($x0+$x+$padX) ($y0+$y+$padY) (Read-Pix $image $sp ($sx+$x) ($sy+$y))}}
   }else{
    $bm=[Bitmap]::new($w,$h);$gr=[Graphics]::FromImage($bm);$gf=[Font]::new('Segoe UI',14,[FontStyle]::Bold,[GraphicsUnit]::Pixel)
    try{
@@ -142,8 +150,16 @@ function Build-MessageTable($pack,[int]$index,$changes,[hashtable]$compact=@{}){
   $origRecords.Add($bytes)
   $change=$changes.PSObject.Properties[[string]$id]
   if($null -ne $change){
-    $seq=[Collections.Generic.List[int]]::new()
-    if($cnt -gt 0 -and (W $bytes 0) -eq 65534){$seq.Add(65534)}
+        $seq=[Collections.Generic.List[int]]::new()
+        $colorPrefix=if($cnt -gt 0 -and (W $bytes 0) -eq 65534){1}else{0}
+    $carryColor=$pack.Entry -in 9407,9413 -and $cnt -gt ($colorPrefix+2) -and (W $bytes (2*$colorPrefix)) -eq 0xff92
+    if($colorPrefix -eq 1){$seq.Add(65534)}
+    if($carryColor){
+      $resets=0;for($j=$colorPrefix+2;$j -lt $cnt;$j++){if((W $bytes ($j*2)) -eq 0xff91){$resets++}}
+      if($resets -ne 1){throw "Options row $id must have one color reset."}
+      $seq.Add(0xff92);$seq.Add((W $bytes (2*($colorPrefix+1))))
+    }
+    
     $plain=[string]$change.Value
     for($k=0;$k -lt $plain.Length;$k++){
      if($compact.Count -gt 0 -and $id -ge 120 -and $id -le 187 -and $k+1 -lt $plain.Length){
@@ -151,13 +167,13 @@ function Build-MessageTable($pack,[int]$index,$changes,[hashtable]$compact=@{}){
       if($compact.ContainsKey($pair)){ $seq.Add($compact[$pair]);$k++;continue }
      }
      $ch=$plain[$k]
-     if([int]$ch -eq 10){$seq.Add(65534);continue}
+     if([int]$ch -eq 10){if($carryColor){$seq.Add(0xff91);$carryColor=$false};$seq.Add(65534);continue}
      if([int]$ch -gt 126){throw 'Use ASCII or a deliberate original glyph token.'}
      $glyph=W $asc (8+2*[int]$ch)
      if($glyph -ge 0xff00){throw ('Unmapped glyph: '+$ch)}
      $seq.Add($glyph)
     }
-    $seq.Add(65535)
+    if($carryColor){$seq.Add(0xff91)}; $seq.Add(65535)
     $bytes=[byte[]]::new(2*$seq.Count)
     for($j=0;$j -lt $seq.Count;$j++){Put16 $bytes (2*$j) $seq[$j]}
   }
@@ -176,7 +192,7 @@ function Build-MessageTable($pack,[int]$index,$changes,[hashtable]$compact=@{}){
   }else{
    $b=[Collections.Generic.List[string]]::new()
    $reverse=@{};foreach($char in (([string]$changes.PSObject.Properties[[string]$id].Value).ToCharArray() | Where-Object {[int]$_ -ge 32} | Sort-Object -Unique)){ $reverse[(W $asc (8+2*[int]$char))]=[string]$char }
-   for($j=0;$j -lt $cnt;$j++){ $v=W $o ($at+2*$j); if($v -eq 65534){$b.Add([string][char]10)}elseif($v -ne 65535){if($compactInverse.ContainsKey($v)){$b.Add($compactInverse[$v])}else{$b.Add($reverse[$v])}}}
+   for($j=0;$j -lt $cnt;$j++){ $v=W $o ($at+2*$j); if($pack.Entry -in 9407,9413 -and $v -eq 0xff92){$j++;continue}; if($pack.Entry -in 9407,9413 -and $v -eq 0xff91){continue}; if($v -eq 65534){$b.Add([string][char]10)}elseif($v -ne 65535){if($compactInverse.ContainsKey($v)){$b.Add($compactInverse[$v])}else{$b.Add($reverse[$v])}}}
    if(($b -join '').TrimStart([char]10) -ne [string]$changes.PSObject.Properties[[string]$id].Value){throw ('Round-trip failure for '+$id)}
   }
  }
@@ -213,7 +229,7 @@ try{
   $pairs=@{}
   if($job.entry -eq 9405 -and $job.table -eq 1){$pairs=Add-StageLigatures $p $job.text}
   Build-MessageTable $p $job.table $job.text $pairs
-  if ($job.entry -eq 9405 -and $job.table -eq 1) { Build-MessageTable $p 0 ([pscustomobject]@{}) }
+  if ($job.entry -in 9405,9413 -and $job.table -eq 1) { Build-MessageTable $p 0 ([pscustomobject]@{}) }
   $bytes=Repack $p
   $work.Add([pscustomobject]@{Pack=$p;Bytes=$bytes;Count=@($job.text.PSObject.Properties).Count})
  }
@@ -238,3 +254,5 @@ try{
  $stream.Flush()
 }finally{$stream.Dispose()}
 $out
+
+
