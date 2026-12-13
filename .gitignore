@@ -1,0 +1,6 @@
+*
+!.gitignore
+!README.md
+!UPSTREAM-GPL-3.0.txt
+!Build-GameplayMessagesEnglish.ps1
+!GameplayMessagesEnglish.json
